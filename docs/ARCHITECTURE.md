@@ -57,3 +57,29 @@ Sending B2B and *then* recording it lets two callers both send before either rec
 constraint. Recording first (as `initiating`) makes the database arbitrate; the loser never calls Safaricom.
 The cost is that a crash after the claim leaves an `initiating` row, which is exactly the ambiguous
 state a human should look at.
+
+## Refunds, B2C and C2B
+
+```
+ payment SUCCESS ──reverse──▶ reversing ──result 0──▶ REVERSED
+      ▲                          │ │
+      │   definite failure       │ └─timeout / no answer: STAYS reversing, alert (ambiguous, never retried)
+      └──────────────────────────┘
+ Refused when the merchant payout is initiating/pending/sent. A FAILED payout is parked as 'cancelled'
+ for the duration and restored if the reversal definitely fails. disburse() refuses any payment that is not SUCCESS.
+```
+* **Claim then verify, from both sides.** `reverse_payment` moves the payment to `reversing` and then re-checks for a
+  payout; `disburse` inserts its claim row and then re-checks the payment is still `SUCCESS`. Whoever claims second
+  sees the other's claim and stands down, so no interleaving refunds *and* pays.
+* **B2C** (`b2c_payouts`): `idempotency_key` UNIQUE, row inserted before the call, results matched by the originator
+  conversation id we generated (so an early result still matches). Result callbacks apply to `initiating` and
+  `pending` rows; the immediate answer is a guarded UPDATE so it can never overwrite a result that already landed.
+* **C2B** (`c2b_transactions`, UNIQUE `trans_id`): recorded as a `SUCCESS` payment with `channel='C2B'`; never paid out
+  unless `EngineSettings.c2b_auto_payout`, because Safaricom gives no way to verify it.
+
+## Service mode
+
+`service/` wraps the engine: SQL tables for merchants, API keys (hashed), webhook endpoints, a **transactional
+outbox** (`UNIQUE(endpoint, event type, object)`, so emitting is idempotent) and idempotency records. The API is a
+FastAPI app; the worker runs the reconciler, backfills any missing events and delivers webhooks with a per-event
+lease so several workers never double-send.

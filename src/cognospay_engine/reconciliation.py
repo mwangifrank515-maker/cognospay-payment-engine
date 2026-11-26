@@ -18,12 +18,14 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, or_, select, update
 
+from .b2c import replay_b2c_inbox
 from .callbacks import finalize_successful_payment, mark_failed
 from .clock import utcnow
 from .constants import AMBIGUOUS_DESCS, DELIBERATE_FAIL_DESCS
 from .inbox import replay_b2b_inbox
-from .models import Disbursement, MpesaCallback, Payment, PaymentStatus
+from .models import B2CPayout, Disbursement, MpesaCallback, Payment, PaymentStatus, Reversal
 from .payouts import disburse, retry_disbursement
+from .reversals import replay_reversal_inbox
 
 logger = logging.getLogger("cognospay_engine.reconciliation")
 
@@ -121,6 +123,9 @@ def ensure_disbursements(eng, session, now: datetime | None = None) -> int:
         select(Payment.id, Payment.merchant_id, Payment.amount)
         .outerjoin(Disbursement, Disbursement.payment_id == Payment.id)
         .where(Payment.status == PaymentStatus.SUCCESS, Disbursement.id.is_(None),
+               Payment.merchant_id.is_not(None),
+               # C2B confirmations can't be verified with Safaricom: no automatic payout unless enabled
+               (Payment.channel != "C2B") | (Payment.channel.is_(None)) if not s.c2b_auto_payout else True,
                Payment.created_at < now - timedelta(minutes=s.missing_disbursement_minutes))
         .order_by(Payment.id).limit(s.batch)).all()
     for pid, mid, amount in rows:
@@ -179,6 +184,15 @@ def find_needs_attention(eng, session, now: datetime | None = None) -> dict:
         # older than the reconciler's horizon: nothing will ever settle them on its own
         "payments_pending_stale": count(P, P.status == PaymentStatus.PENDING,
                                         P.created_at < now - timedelta(days=s.give_up_pending_days)),
+        "b2c_ambiguous": count(B2CPayout, or_(B2CPayout.status == "initiating", (B2CPayout.status == "failed")
+                                              & B2CPayout.result_desc.in_(["api_error", "queue_timeout"]))),
+        "b2c_pending_over_1h": count(B2CPayout, B2CPayout.status == "pending",
+                                     B2CPayout.created_at < now - timedelta(hours=1)),
+        "reversals_ambiguous": count(Reversal, or_(Reversal.status == "initiating", (Reversal.status == "failed")
+                                                   & Reversal.result_desc.in_(["api_error", "queue_timeout"]))),
+        "reversals_pending_over_1h": count(Reversal, Reversal.status == "pending",
+                                           Reversal.created_at < now - timedelta(hours=1)),
+        "c2b_unmatched_merchant": count(P, P.channel == "C2B", P.merchant_id.is_(None)),
         "success_callbacks_unmatched": count(C, C.kind == "stk", C.outcome == "unmatched",
                                              C.result_code == "0", C.created_at > now - timedelta(days=7)),
         "b2b_results_unmatched": count(C, C.kind.in_(("b2b", "b2b_timeout")), C.outcome == "unmatched",
@@ -213,6 +227,8 @@ def run_all(eng, session, now: datetime | None = None) -> dict:
     now = now or utcnow()
     summary = {
         "b2b_inbox_replayed": replay_b2b_inbox(session, older_than_seconds=60),
+        "b2c_inbox_replayed": replay_b2c_inbox(eng, session, older_than_seconds=60),
+        "reversal_inbox_replayed": replay_reversal_inbox(eng, session, older_than_seconds=60),
         "payments": reconcile_stale_payments(eng, session, now),
         "failed_rechecked": recheck_failed_payments(eng, session, now),
         "missing_disbursements_created": ensure_disbursements(eng, session, now),

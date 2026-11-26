@@ -44,12 +44,20 @@ _MAX_TX_DESC = 13
 
 
 class MpesaGateway(Protocol):
-    """What the engine needs from a Daraja client. Implement this to fake or swap the network."""
+    """What the engine needs from a Daraja client. Implement this to fake or swap the network.
+
+    Only the methods for the features you use are called (STK + B2B for collection/payouts;
+    ``b2c``, ``reverse`` and the ``c2b_*`` methods for the newer flows)."""
 
     def stk_push(self, phone: str, amount, account_ref: str, transaction_desc: str) -> Optional[dict]: ...
     def query_transaction(self, checkout_request_id: str) -> Optional[dict]: ...
     def b2b_paybill(self, amount, destination_shortcode: str, account_ref: str) -> Optional[dict]: ...
     def b2b_till(self, amount, till_number: str, account_ref: str) -> Optional[dict]: ...
+    def b2c(self, amount, phone: str, command_id: str, originator_conversation_id: str,
+            remarks: str, occasion: str) -> Optional[dict]: ...
+    def reverse(self, transaction_id: str, amount, remarks: str, occasion: str) -> Optional[dict]: ...
+    def c2b_register_urls(self, response_type: str = "Completed") -> Optional[dict]: ...
+    def c2b_simulate(self, amount, msisdn: str, bill_ref: str, command_id: str = "CustomerPayBillOnline") -> Optional[dict]: ...
 
 
 class DarajaClient:
@@ -77,6 +85,30 @@ class DarajaClient:
     def b2b_timeout_url(self) -> str:
         # Separate path: a queue-timeout notification must not be mistaken for a result.
         return self._cb("b2b-timeout")
+
+    @property
+    def b2c_result_url(self) -> str:
+        return self._cb("b2c")
+
+    @property
+    def b2c_timeout_url(self) -> str:
+        return self._cb("b2c-timeout")
+
+    @property
+    def reversal_result_url(self) -> str:
+        return self._cb("reversal")
+
+    @property
+    def reversal_timeout_url(self) -> str:
+        return self._cb("reversal-timeout")
+
+    @property
+    def c2b_validation_url(self) -> str:
+        return self._cb("c2b-validation")
+
+    @property
+    def c2b_confirmation_url(self) -> str:
+        return self._cb("c2b-confirmation")
 
     # ── auth ───────────────────────────────────────────────────────────────
     def _invalidate_token(self) -> None:
@@ -211,10 +243,28 @@ class DarajaClient:
             logger.exception("M-Pesa transaction query response wasn't valid JSON")
             return None
 
-    # ── B2B payouts ────────────────────────────────────────────────────────
+    # ── funds-moving requests (B2B, B2C, reversal) ────────────────────────
+    def _funds_request(self, path: str, payload: dict, what: str):
+        """Shared outcome rules for anything that can move money:
+
+        ``{"_not_sent": True, ...}``  no OAuth token: nothing left the building, safe to retry
+        ``None``                      network error / unreadable answer: it MAY have been sent (ambiguous)
+        ``dict``                      Safaricom's answer (ResponseCode "0" = accepted for processing)
+        """
+        res, outcome = self._authed_post(f"{self.config.api_base}{path}", payload)
+        if outcome == "no_token":
+            return {"ResponseCode": "-1", "ResponseDescription": "oauth_unavailable", "_not_sent": True}
+        if outcome == "network":
+            return None
+        try:
+            body = res.json()
+        except ValueError:
+            logger.exception("M-Pesa %s response wasn't valid JSON", what)
+            return None
+        return body if isinstance(body, dict) else None
+
     def _b2b(self, command_id: str, receiver_type: str, amount, destination: str, account_ref: str):
         c = self.config
-        url = f"{c.api_base}/mpesa/b2b/v1/paymentrequest"
         payload = {
             "Initiator": c.initiator_name,
             "SecurityCredential": c.security_credential,
@@ -229,17 +279,7 @@ class DarajaClient:
             "QueueTimeOutURL": self.b2b_timeout_url,
             "ResultURL": self.b2b_result_url,
         }
-        res, outcome = self._authed_post(url, payload)
-        if outcome == "no_token":
-            # Nothing was sent, so money did not move: a definite failure, safe to retry.
-            return {"ResponseCode": "-1", "ResponseDescription": "oauth_unavailable", "_not_sent": True}
-        if outcome == "network":
-            return None                      # may have been sent: ambiguous
-        try:
-            return res.json()
-        except ValueError:
-            logger.exception("M-Pesa B2B %s response wasn't valid JSON", command_id)
-            return None
+        return self._funds_request("/mpesa/b2b/v1/paymentrequest", payload, f"B2B {command_id}")
 
     def b2b_paybill(self, amount, destination_shortcode: str, account_ref: str) -> Optional[dict]:
         """Send funds from your shortcode to a merchant's Paybill (BusinessPayBill)."""
@@ -248,3 +288,79 @@ class DarajaClient:
     def b2b_till(self, amount, till_number: str, account_ref: str) -> Optional[dict]:
         """Send funds from your shortcode to a merchant's Till (BusinessBuyGoods)."""
         return self._b2b("BusinessBuyGoods", "2", amount, till_number, account_ref)
+
+    @staticmethod
+    def _remarks(text: str) -> str:
+        t = (text or "Payment")[:100]           # Daraja: 2 to 100 characters
+        return t if len(t) >= 2 else t.ljust(2, ".")
+
+    def b2c(self, amount, phone: str, command_id: str, originator_conversation_id: str,
+            remarks: str = "Payout", occasion: str = "") -> Optional[dict]:
+        """Send funds from your shortcode to a customer's phone (BusinessPayment / SalaryPayment /
+        PromotionPayment). The accept response carries ConversationID; the final result arrives later."""
+        c = self.config
+        payload = {
+            "OriginatorConversationID": originator_conversation_id,
+            "InitiatorName": c.initiator_name,
+            "SecurityCredential": c.security_credential,
+            "CommandID": command_id,
+            "Amount": int(amount),
+            "PartyA": c.shortcode,
+            "PartyB": phone,
+            "Remarks": self._remarks(remarks),
+            "QueueTimeOutURL": self.b2c_timeout_url,
+            "ResultURL": self.b2c_result_url,
+        }
+        if occasion:
+            payload["Occasion"] = occasion[:100]
+        return self._funds_request(c.b2c_path, payload, "B2C")
+
+    def reverse(self, transaction_id: str, amount, remarks: str = "Refund", occasion: str = "") -> Optional[dict]:
+        """Reverse a completed customer payment to your shortcode, given its M-Pesa receipt."""
+        c = self.config
+        payload = {
+            "Initiator": c.initiator_name,
+            "SecurityCredential": c.security_credential,
+            "CommandID": "TransactionReversal",
+            "TransactionID": transaction_id,
+            "Amount": int(amount),
+            "ReceiverParty": c.shortcode,
+            "RecieverIdentifierType": "11",             # sic; 11 = organisation shortcode
+            "ResultURL": self.reversal_result_url,
+            "QueueTimeOutURL": self.reversal_timeout_url,
+            "Remarks": self._remarks(remarks),
+        }
+        if occasion:
+            payload["Occasion"] = occasion[:100]
+        return self._funds_request(c.reversal_path, payload, "reversal")
+
+    # ── C2B (customer pays your paybill/till) ──────────────────────────────
+    def c2b_register_urls(self, response_type: str = "Completed") -> Optional[dict]:
+        """Register your validation + confirmation URLs. ``response_type`` is what Safaricom does when
+        your validation URL is unreachable: ``Completed`` accepts the payment, ``Cancelled`` rejects it.
+        In production this is effectively one-time: re-registering needs the portal's URL management."""
+        c = self.config
+        payload = {"ShortCode": c.shortcode, "ResponseType": response_type,
+                   "ConfirmationURL": self.c2b_confirmation_url, "ValidationURL": self.c2b_validation_url}
+        res, outcome = self._authed_post(f"{c.api_base}{c.c2b_register_path}", payload)
+        if outcome != "ok":
+            return None
+        try:
+            return res.json()
+        except ValueError:
+            logger.exception("C2B register response wasn't valid JSON")
+            return None
+
+    def c2b_simulate(self, amount, msisdn: str, bill_ref: str,
+                     command_id: str = "CustomerPayBillOnline") -> Optional[dict]:
+        """SANDBOX ONLY: make Safaricom pretend a customer paid your shortcode."""
+        c = self.config
+        payload = {"ShortCode": c.shortcode, "CommandID": command_id, "Amount": int(amount),
+                   "Msisdn": msisdn, "BillRefNumber": bill_ref}
+        res, outcome = self._authed_post(f"{c.api_base}{c.c2b_simulate_path}", payload)
+        if outcome != "ok":
+            return None
+        try:
+            return res.json()
+        except ValueError:
+            return None

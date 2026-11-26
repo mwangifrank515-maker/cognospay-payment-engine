@@ -46,6 +46,12 @@ class Hooks:
     on_payment_succeeded: Optional[Callable[[Session, Payment], None]] = None
     # Called once when a payment is settled as FAILED by a callback or the reconciler.
     on_payment_failed: Optional[Callable[[Session, Payment], None]] = None
+    # Called once when a refund completes: the payment is now REVERSED.
+    on_payment_reversed: Optional[Callable[[Session, Payment], None]] = None
+    # Called when a B2C payout reaches a final state (sent / failed / timed out). Update your withdrawal here.
+    on_b2c_settled: Optional[Callable[[Session, Any], None]] = None
+    # C2B pre-payment validation: return True/None to accept, or a rejection code such as "C2B00012".
+    validate_c2b: Optional[Callable[[Session, dict], Any]] = None
     # Called at the end of every reconciliation run (proof of life).
     heartbeat: Optional[Callable[[datetime], None]] = None
     # Extra host jobs appended to each reconciliation run: fn(session, now) -> anything.
@@ -55,13 +61,16 @@ class Hooks:
 class PaymentEngine:
     def __init__(self, gateway: MpesaGateway, *, payout_resolver: Optional[PayoutResolver] = None,
                  hooks: Optional[Hooks] = None, settings: Optional[EngineSettings] = None,
-                 callback_secret: Optional[str] = None):
+                 callback_secret: Optional[str] = None,
+                 c2b_merchant_resolver: Optional[Callable[[Session, str, str], Any]] = None):
         """``payout_resolver=None`` runs the engine in *collect-only* mode: payments are
         collected and verified, no B2B payout is ever attempted."""
         self.gateway = gateway
         self.payout_resolver = payout_resolver
         self.hooks = hooks or Hooks()
         self.settings = settings or EngineSettings()
+        # (session, shortcode, bill_ref) -> merchant_id or None: who a C2B payment belongs to.
+        self.c2b_merchant_resolver = c2b_merchant_resolver
         self.callback_secret = callback_secret or getattr(getattr(gateway, "config", None),
                                                           "callback_secret", None)
 
@@ -118,6 +127,38 @@ class PaymentEngine:
     def handle_b2b_callback(self, session, body, kind="b2b"):
         from . import callbacks
         return callbacks.process_b2b_callback(self, session, body, kind)
+
+    def send_b2c(self, session, **kw):
+        from . import b2c
+        return b2c.send_b2c(self, session, **kw)
+
+    def retry_b2c(self, session, payout_id, **kw):
+        from . import b2c
+        return b2c.retry_b2c(self, session, payout_id, **kw)
+
+    def handle_b2c_callback(self, session, body, kind="b2c"):
+        from . import b2c
+        return b2c.process_b2c_callback(self, session, body, kind)
+
+    def reverse_payment(self, session, payment_id, **kw):
+        from . import reversals
+        return reversals.reverse_payment(self, session, payment_id, **kw)
+
+    def handle_reversal_callback(self, session, body, kind="reversal"):
+        from . import reversals
+        return reversals.process_reversal_callback(self, session, body, kind)
+
+    def handle_c2b_validation(self, session, body):
+        from . import c2b
+        return c2b.handle_c2b_validation(self, session, body)
+
+    def handle_c2b_confirmation(self, session, body):
+        from . import c2b
+        return c2b.process_c2b_confirmation(self, session, body)
+
+    def register_c2b_urls(self, response_type="Completed"):
+        from . import c2b
+        return c2b.register_c2b_urls(self, response_type)
 
     def retry_disbursement(self, session, disbursement_id):
         from . import payouts

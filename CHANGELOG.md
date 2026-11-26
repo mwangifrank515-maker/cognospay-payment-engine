@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+- **Service mode** (`pip install "cognospay-engine[service]"`): an HTTP API with API keys (hashed, merchant-scoped or admin),
+  idempotent requests, merchants and payout routes, payment links, and **signed webhooks** from a transactional outbox
+  (retries with backoff, dead-letter, per-event lease, SSRF protection). CLI: `cognospay-engine service init-db | create-merchant |
+  create-key | serve | worker`. Dockerfile, docker-compose (Postgres + API + worker), `.env.example`, `docs/openapi.json`, `docs/SERVICE.md`.
+- **B2C payouts** (`engine.send_b2c`, `retry_b2c`): claim-first, idempotent on a caller-supplied key, ambiguous outcomes never retried.
+- **Refunds** (`engine.reverse_payment`): Daraja Transaction Reversal with claim-then-verify against payouts; payments gain `reversing` / `REVERSED`.
+- **C2B** (`handle_c2b_validation`, `handle_c2b_confirmation`, `register_c2b_urls`): de-duplicated on `TransID`; not auto-paid-out by default.
+- **Configurable merchant id type** (`configure_merchant_id("str")` / `COGNOSPAY_MERCHANT_ID_TYPE`).
+- Callback router: B2C, reversal and C2B routes; optional `allowed_ips` (+ `trust_forwarded_for`) and `kinds`.
+- New hooks: `on_payment_reversed`, `on_b2c_settled`, `validate_c2b`. `production_problems(..., c2b=True)` flags "mpesa" in C2B URLs.
+- New attention reports: `b2c_ambiguous`, `b2c_pending_over_1h`, `reversals_ambiguous`, `reversals_pending_over_1h`, `c2b_unmatched_merchant`.
+
+### Changed
+- `disburse()` refuses (and a racing claim cancels) payouts for payments that are not `SUCCESS`.
+- `StkRejected` / `StkUnconfirmed` carry `payment_id`.
+- Daraja endpoint paths for B2C, reversal and C2B are configurable on `DarajaConfig` (Safaricom versions them).
+
+### Not verified
+- C2B, B2C and reversals use Daraja's documented payloads but were **not run against live Daraja**. The Dockerfile and
+  compose file were syntax-checked only. The PHP webhook snippet in docs/SERVICE.md was not executed (the Node one is).
+
 ## 0.1.0
 
 Initial extraction from CognosPay's payment code (STK push, links, callbacks, B2B payouts, reconciliation).

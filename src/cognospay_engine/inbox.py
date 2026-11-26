@@ -39,13 +39,15 @@ def set_outcome(session, cb_id, outcome: str, processed: bool = True) -> None:
         logger.exception("could not update inbox row %s", cb_id)
 
 
-def parse_b2b_result(body):
-    """-> (conversation_id, status, receipt, desc)"""
+def parse_result(body):
+    """Parse a Daraja ``Result`` envelope (B2B, B2C and reversal share it).
+
+    -> (conversation_id, originator_conversation_id, status, receipt, desc, result_code)"""
     result = body.get("Result", {}) if isinstance(body, dict) else {}
     result = result if isinstance(result, dict) else {}
-    conversation_id = result.get("ConversationID") or result.get("OriginatorConversationID")
-    receipt = None
-    params = (result.get("ResultParameters") or {}).get("ResultParameter", [])
+    receipt = result.get("TransactionID")
+    rp = result.get("ResultParameters")
+    params = (rp.get("ResultParameter", []) if isinstance(rp, dict) else [])
     if isinstance(params, dict):
         params = [params]
     for prm in params or []:
@@ -53,7 +55,14 @@ def parse_b2b_result(body):
             receipt = prm.get("Value")
     # Daraja sends the code as int OR string; compare as text.
     status = "sent" if str(result.get("ResultCode")) == "0" else "failed"
-    return conversation_id, status, receipt, result.get("ResultDesc", "")
+    return (result.get("ConversationID"), result.get("OriginatorConversationID"), status, receipt,
+            result.get("ResultDesc", ""), result.get("ResultCode"))
+
+
+def parse_b2b_result(body):
+    """-> (conversation_id, status, receipt, desc)"""
+    conv, orig, status, receipt, desc, _ = parse_result(body)
+    return conv or orig, status, receipt, desc
 
 
 def apply_b2b(session, kind: str, conversation_id: str, status: str, receipt, desc) -> int:

@@ -54,6 +54,11 @@ ATTENTION_HELP = {
     "payments_without_checkout_id": "A payment was created but its STK push was never recorded.",
     "payments_unconfirmed": "An STK request's answer was lost. The customer may have paid.",
     "payments_pending_stale": "A payment is pending beyond the reconciler's horizon.",
+    "b2c_ambiguous": "A B2C payout may already have reached the customer (timeout/unknown). Check the portal; never auto-retried.",
+    "b2c_pending_over_1h": "Safaricom accepted a B2C payout but no result arrived for over an hour.",
+    "reversals_ambiguous": "A refund may still happen (timeout/unknown). The payment stays 'reversing'. Check the portal.",
+    "reversals_pending_over_1h": "Safaricom accepted a refund but no result arrived for over an hour.",
+    "c2b_unmatched_merchant": "A customer paid your paybill/till but the account number matches no merchant.",
     "success_callbacks_unmatched": "A customer paid but no payment row matches. Match it by hand.",
     "b2b_results_unmatched": "A payout result matched no payout.",
 }

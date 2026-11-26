@@ -27,6 +27,11 @@ class DarajaConfig:
     security_credential: str = ""   # B2B payouts only
     callback_path_prefix: str = "/callback"   # must match where you mount the callback router
     stk_transaction_type: str = "CustomerPayBillOnline"   # or CustomerBuyGoodsOnline (till)
+    # Daraja endpoint paths; overridable because Safaricom versions them (e.g. B2C v1 -> v3).
+    b2c_path: str = "/mpesa/b2c/v1/paymentrequest"
+    reversal_path: str = "/mpesa/reversal/v1/request"
+    c2b_register_path: str = "/mpesa/c2b/v2/registerurl"
+    c2b_simulate_path: str = "/mpesa/c2b/v2/simulate"      # sandbox only
     party_b: str | None = None      # STK PartyB; defaults to ``shortcode``
     b2b_remarks: str = "Disbursement"
     timeout: tuple = (5, 15)        # (connect, read) seconds
@@ -54,7 +59,7 @@ class DarajaConfig:
         )
 
 
-def production_problems(cfg: DarajaConfig, *, payouts: bool = True) -> list[str]:
+def production_problems(cfg: DarajaConfig, *, payouts: bool = True, c2b: bool = False) -> list[str]:
     """Settings that are fine in development but silently wrong in production.
 
     Call at startup and refuse to boot (or log loudly) when the list is non-empty."""
@@ -72,6 +77,12 @@ def production_problems(cfg: DarajaConfig, *, payouts: bool = True) -> list[str]
     if _is_local(cfg.callback_base_url) or not cfg.callback_base_url.lower().startswith("https://"):
         p.append("callback_base_url must be a public https:// URL Safaricom can reach "
                  "(callbacks to localhost never arrive; payments then settle only via the reconciler, late)")
+    if c2b:
+        full = (cfg.callback_base_url + cfg.callback_path_prefix).lower()
+        for word in ("mpesa", "safaricom"):
+            if word in full:
+                p.append(f"C2B URLs must not contain the word '{word}': Daraja rejects such Validation/Confirmation "
+                         "URLs when you register them. Use a different domain or path prefix")
     if len(cfg.callback_secret or "") < 24:
         p.append("callback_secret must be at least 24 characters (it is the only proof a callback "
                  "came from Safaricom)")
@@ -96,6 +107,9 @@ class EngineSettings:
         default_factory=lambda: (timedelta(minutes=10), timedelta(hours=2), timedelta(hours=24)))
     failed_recheck_window_hours: int = 48
     inbox_retention_days: int = 90
+    # C2B confirmations cannot be cross-checked with Safaricom (there is no query API for them), so
+    # by default they are recorded and reported to your hook but NEVER paid out automatically.
+    c2b_auto_payout: bool = False
     batch: int = 50
     attention_alert_minute_window: int = 10   # alert only in the first N minutes of the hour
     heartbeat_file: str | None = None         # e.g. a docker healthcheck marker

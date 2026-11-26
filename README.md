@@ -33,12 +33,22 @@ Daraja's happy path is easy. The engine is the other 90%: what happens when each
 | Failure callback that was wrong | Re-checked at 10 min, 2 h, 24 h; recovered and alerted if Safaricom says it succeeded. |
 | Link double-spend | Single-use links are claimed atomically; a rejected push gives the use back. |
 | STK spam to one phone | Per-phone throttle that treats `0712…`, `254712…`, `+254712…` as one number. |
+| Refund races a payout | A payment is claimed `SUCCESS → reversing` first, which blocks any payout; claim-then-verify on both sides means a payment is never refunded **and** paid out. |
+| B2C retried by a client | `idempotency_key` is UNIQUE and the row is claimed before Safaricom is called; the same key never sends twice. |
+| C2B confirmation repeated | De-duplicated on `TransID` (UNIQUE); never auto-paid out because it can't be verified with Safaricom. |
+
+## Two ways to use it
+
+| | |
+|---|---|
+| **Python library** | `pip install` it, mount callback endpoints, call `engine.initiate_stk(...)`. Full control. See [docs/INTEGRATION.md](docs/INTEGRATION.md). |
+| **HTTP service** | `docker compose up`, then any language (PHP, Node, Laravel, Java...) calls a JSON API with API keys and receives signed webhooks. See [docs/SERVICE.md](docs/SERVICE.md) and [docs/openapi.json](docs/openapi.json). |
 
 ## Install
 
 ```bash
 pip install "cognospay-engine[fastapi]"        # from PyPI, once published
-pip install "git+https://github.com/mwangifrank515-maker/cognospay-engine.git@v0.1.0"   # until then
+pip install "git+https://github.com/<you>/cognospay-engine.git@v0.1.0"   # until then
 ```
 
 Python 3.10+, SQLAlchemy 2.x. Tested on SQLite; designed for PostgreSQL (see [Limitations](#limitations)).
@@ -160,12 +170,15 @@ reply `{"ResultCode": 0, "ResultDesc": "Accepted"}`, also for malformed bodies, 
 
 ## Limitations
 
-- **Verified:** 157 tests on SQLite with a fake gateway, including race, replay and mutation checks of the
+- **Verified:** 280 tests on SQLite with a fake gateway, including race, replay and mutation checks of the
   safety rules. **Not verified in this repo:** a live Daraja sandbox run, and PostgreSQL (the per-phone
   advisory lock is Postgres-only code). Run your own sandbox end-to-end before real money.
-- Kenya/M-Pesa only. STK push, STK query and B2B (till/paybill); no C2B registration, B2C, reversals or
-  account balance yet.
-- `merchant_id` is an integer. Payout fee logic is a simple fraction.
+- Kenya/M-Pesa only. STK push/query, C2B, B2B, B2C and reversals; no account balance, transaction status or
+  bill-manager APIs yet. **C2B, B2C and reversals follow Daraja's documented payloads but have not been run against
+  live Daraja**; confirm each in the sandbox.
+- `merchant_id` is an integer by default; set `COGNOSPAY_MERCHANT_ID_TYPE=str` (or `configure_merchant_id("str")`)
+  **before first use** for UUIDs/slugs. Payout fee logic is a simple fraction.
+- Service mode has no per-merchant ledger or rate limiting (see docs/SERVICE.md).
 - Sync SQLAlchemy only; use a threadpool from async code (the FastAPI adapter does).
 
 ## Origin

@@ -88,3 +88,11 @@ def inbox(db, kind=None):
     if kind:
         q = q.where(MpesaCallback.kind == kind)
     return db.execute(q.execution_options(populate_existing=True)).scalars().all()
+
+
+@pytest.fixture()
+def env():
+    """A service-mode environment (API app + engine + fake Safaricom); needs the [service] dependencies."""
+    pytest.importorskip("fastapi")
+    from service_helpers import make_env
+    return make_env()

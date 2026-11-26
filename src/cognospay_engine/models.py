@@ -13,7 +13,7 @@ from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from .clock import utcnow
-from .sqltypes import Money
+from .sqltypes import MerchantKey, Money
 
 
 class Base(DeclarativeBase):
@@ -25,6 +25,8 @@ class PaymentStatus:
     UNCONFIRMED = "unconfirmed"  # STK request MAY have been sent (timeout); never treat as failed
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
+    REVERSING = "reversing"      # a refund (reversal) is in flight; blocks payouts
+    REVERSED = "REVERSED"        # the customer was refunded
 
 
 class DisbursementStatus:
@@ -32,13 +34,14 @@ class DisbursementStatus:
     PENDING = "pending"          # Safaricom accepted, waiting for the result callback
     SENT = "sent"
     FAILED = "failed"
+    CANCELLED = "cancelled"      # abandoned on purpose (payment reversed): never sent, never retried
 
 
 class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    merchant_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    merchant_id: Mapped[int | str | None] = mapped_column(MerchantKey, index=True)
     amount: Mapped[float] = mapped_column(Money, nullable=False)
     phone: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str | None] = mapped_column(String, default=PaymentStatus.PENDING)
@@ -47,7 +50,7 @@ class Payment(Base):
     result_desc: Mapped[str | None] = mapped_column(String)
     reference: Mapped[str | None] = mapped_column(String)
     link_id: Mapped[str | None] = mapped_column(String, index=True)
-    channel: Mapped[str | None] = mapped_column(String, default="STK")  # STK | Link | QR
+    channel: Mapped[str | None] = mapped_column(String, default="STK")  # STK | Link | QR | C2B
     # Optional attribution for your own staff accounts; the engine never interprets it.
     created_by_user_id: Mapped[int | None] = mapped_column(Integer, index=True)
     # Times the reconciler re-checked this payment with Safaricom after it was marked FAILED.
@@ -64,7 +67,7 @@ class Disbursement(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id"), unique=True)
-    merchant_id: Mapped[int | None] = mapped_column(Integer)
+    merchant_id: Mapped[int | str | None] = mapped_column(MerchantKey)
     gross_amount: Mapped[float | None] = mapped_column(Money)
     fee_amount: Mapped[float | None] = mapped_column(Money)
     net_amount: Mapped[float | None] = mapped_column(Money)
@@ -84,7 +87,7 @@ class PaymentLink(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     link_id: Mapped[str | None] = mapped_column(String, unique=True, index=True)
-    merchant_id: Mapped[int | None] = mapped_column(Integer)
+    merchant_id: Mapped[int | str | None] = mapped_column(MerchantKey)
     amount: Mapped[float | None] = mapped_column(Money, nullable=True)   # None = payer enters it
     description: Mapped[str | None] = mapped_column(String)
     token: Mapped[str | None] = mapped_column(String, unique=True, index=True)
@@ -119,3 +122,61 @@ class MpesaCallback(Base):
         Index("ix_mpesa_callbacks_kind_ref", "kind", "ref"),
         Index("ix_mpesa_callbacks_outcome", "outcome", "created_at"),
     )
+
+
+class B2CPayout(Base):
+    """Money sent from your shortcode to a customer's phone (refunds, withdrawals, salaries).
+
+    ``idempotency_key`` is UNIQUE and is how callers make a retry safe: the same key can never
+    send twice. The row is inserted BEFORE Safaricom is called (claim-first, like disbursements).
+    """
+    __tablename__ = "b2c_payouts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    merchant_id: Mapped[int | str | None] = mapped_column(MerchantKey, index=True)
+    phone: Mapped[str] = mapped_column(String, nullable=False)
+    amount: Mapped[float] = mapped_column(Money, nullable=False)
+    command_id: Mapped[str] = mapped_column(String, nullable=False, default="BusinessPayment")
+    remarks: Mapped[str | None] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="initiating")  # initiating|pending|sent|failed
+    result_desc: Mapped[str | None] = mapped_column(String)
+    conversation_id: Mapped[str | None] = mapped_column(String, index=True)
+    originator_conversation_id: Mapped[str | None] = mapped_column(String, index=True)
+    mpesa_receipt: Mapped[str | None] = mapped_column(String)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class Reversal(Base):
+    """A refund of a collected payment (Daraja Transaction Reversal). One per payment (UNIQUE)."""
+    __tablename__ = "reversals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id"), unique=True, nullable=False)
+    merchant_id: Mapped[int | str | None] = mapped_column(MerchantKey)
+    transaction_id: Mapped[str] = mapped_column(String, nullable=False)   # the M-Pesa receipt being reversed
+    amount: Mapped[float] = mapped_column(Money, nullable=False)
+    remarks: Mapped[str | None] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="initiating")  # initiating|pending|sent|failed
+    result_desc: Mapped[str | None] = mapped_column(String)
+    conversation_id: Mapped[str | None] = mapped_column(String, index=True)
+    originator_conversation_id: Mapped[str | None] = mapped_column(String, index=True)
+    # A failed payout we parked while reversing; restored if the reversal definitely failed.
+    cancelled_disbursement_id: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class C2BTransaction(Base):
+    """One customer-to-business payment notification (paybill/till), deduplicated on ``trans_id``."""
+    __tablename__ = "c2b_transactions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    trans_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    trans_type: Mapped[str | None] = mapped_column(String)
+    amount: Mapped[float] = mapped_column(Money, nullable=False)
+    shortcode: Mapped[str | None] = mapped_column(String)
+    bill_ref: Mapped[str | None] = mapped_column(String)
+    msisdn: Mapped[str | None] = mapped_column(String)       # often masked/hashed by Safaricom
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

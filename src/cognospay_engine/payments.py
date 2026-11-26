@@ -118,7 +118,7 @@ def _push(eng, session, payment_id: int, phone: str, amount: int, account_ref: s
                                 transaction_desc=eng.settings.stk_description)
     if resp and resp.get("_unknown"):
         _mark_unconfirmed(eng, session, payment_id, str(resp.get("reason")))
-        raise StkUnconfirmed()
+        raise StkUnconfirmed(payment_id=payment_id)
 
     if not resp or not resp.get("CheckoutRequestID"):
         try:
@@ -132,7 +132,7 @@ def _push(eng, session, payment_id: int, phone: str, amount: int, account_ref: s
             session.commit()
         except Exception:
             session.rollback()
-        raise StkRejected()
+        raise StkRejected(payment_id=payment_id)
 
     try:
         session.execute(update(Payment).where(Payment.id == payment_id)

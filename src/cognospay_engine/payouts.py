@@ -13,9 +13,14 @@ from sqlalchemy.exc import IntegrityError
 from .clock import utcnow
 from .fees import compute_fee_and_net
 from .inbox import replay_b2b_inbox
-from .models import Disbursement
+from .models import Disbursement, Payment, PaymentStatus
 
 logger = logging.getLogger("cognospay_engine.payouts")
+
+
+def _payment_status(session, payment_id: int):
+    return session.execute(select(Payment.status).where(Payment.id == payment_id)
+                           .execution_options(populate_existing=True)).scalar()
 
 
 def disburse(eng, session, payment_id: int, merchant_id: int, gross: float, *,
@@ -26,6 +31,9 @@ def disburse(eng, session, payment_id: int, merchant_id: int, gross: float, *,
     (no ``payout_resolver``). ``existing_id`` retries an already-recorded FAILED row in place.
     """
     if eng.payout_resolver is None:
+        return
+    if _payment_status(session, payment_id) != PaymentStatus.SUCCESS:
+        logger.info("payment_id=%s is not SUCCESS (reversing/reversed): no payout", payment_id)
         return
     route = eng.payout_resolver(session, merchant_id)
 
@@ -84,6 +92,15 @@ def disburse(eng, session, payment_id: int, merchant_id: int, gross: float, *,
             logger.info("disbursement id=%s is no longer 'failed' — retry skipped", existing_id)
             return
         disb_id = existing_id
+
+    # Claim-then-verify: a refund may have started between our first look and our claim. Whoever
+    # claims second sees the other's claim and stands down, so a payment is never refunded AND paid.
+    if _payment_status(session, payment_id) != PaymentStatus.SUCCESS:
+        session.execute(update(Disbursement).where(Disbursement.id == disb_id).values(
+            status="cancelled", result_desc="payment_not_success"))
+        session.commit()
+        logger.info("payout for payment_id=%s cancelled: the payment is being reversed", payment_id)
+        return
 
     # ── 2. SEND (net is a whole number of shillings by construction) ────────
     try:

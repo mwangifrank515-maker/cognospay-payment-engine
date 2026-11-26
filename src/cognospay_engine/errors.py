@@ -53,6 +53,10 @@ class StkRejected(EngineError):
     http_status = 502
     default_message = "STK push was rejected by M-Pesa"
 
+    def __init__(self, message: str | None = None, payment_id: int | None = None):
+        super().__init__(message)
+        self.payment_id = payment_id
+
 
 class StkUnconfirmed(EngineError):
     """The request MAY have reached Safaricom. The customer might still get a prompt and pay."""
@@ -63,7 +67,37 @@ class StkUnconfirmed(EngineError):
         "are unsure."
     )
 
+    def __init__(self, message: str | None = None, payment_id: int | None = None):
+        super().__init__(message)
+        self.payment_id = payment_id
+
 
 class PaymentStartFailed(EngineError):
     http_status = 500
     default_message = "Could not start payment, please try again"
+
+
+class PaymentNotFound(EngineError):
+    http_status = 404
+    default_message = "Payment not found"
+
+
+class ReversalNotAllowed(EngineError):
+    http_status = 409
+    default_message = "This payment cannot be reversed"
+
+
+class IdempotencyConflict(EngineError):
+    """The same idempotency key was reused with different parameters."""
+    http_status = 409
+    default_message = "This idempotency key was already used with different parameters"
+
+
+class InvalidRequest(EngineError, ValueError):
+    http_status = 400
+    default_message = "Invalid request"
+
+
+class RetryNotAllowed(EngineError):
+    http_status = 409
+    default_message = "This payout cannot be retried automatically"

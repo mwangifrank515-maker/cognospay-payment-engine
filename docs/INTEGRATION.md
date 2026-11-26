@@ -26,7 +26,7 @@ users, orders, auth and UI. Integration is five small pieces.
 ## 2. Install and create the tables
 
 ```bash
-pip install git+https://github.com/mwangifrank515-maker/cognospay-engine.git@v0.1.0
+pip install git+https://github.com/<you>/cognospay-engine.git@v0.1.0
 ```
 Development: `Base.metadata.create_all(db_engine)`. Production: give Alembic the engine's metadata so the tables
 live in your normal migrations:
@@ -146,8 +146,6 @@ Also run `python examples/flet_dashboard/app.py` to *see* every failure mode, th
 
 ## Not using Python?
 
-The engine is a Python library. A PHP/Node/Laravel/Java backend can run it as a small **separate service** (the
-FastAPI example is the starting point: `/stk`, `/links`, `/pay/<link>`, `/payments/<id>`) and call it over HTTP.
-Two pieces that service doesn't have yet: **API-key auth** for your other systems, and **outbound webhooks** to
-tell them a payment succeeded (today that is the `on_payment_succeeded` hook inside the Python process).
-See the roadmap in the README.
+Run the engine as a service and call it over HTTP from PHP, Node, Laravel, Java, Go or a mobile backend: API keys,
+idempotent requests, merchants and signed webhooks are built in. See **[SERVICE.md](SERVICE.md)** and the OpenAPI
+contract in [openapi.json](openapi.json).

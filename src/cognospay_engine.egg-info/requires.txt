@@ -8,11 +8,18 @@ msgpack
 [dev]
 pytest>=8
 fastapi>=0.110
+uvicorn>=0.30
 httpx>=0.27
 ruff>=0.5
 build
 flet<0.87,>=0.86
 msgpack
+flask
 
 [fastapi]
 fastapi>=0.110
+
+[service]
+fastapi>=0.110
+uvicorn>=0.30
+psycopg2-binary>=2.9

@@ -20,7 +20,14 @@ def _load(spec: str):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="cognospay-engine")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "service":                 # needs the [service] extra
+        try:
+            from .service.cli import main as service_main
+        except ImportError as e:
+            raise SystemExit(f"service mode needs extra dependencies: pip install 'cognospay-engine[service]' ({e})") from None
+        return service_main(argv[1:])
+    ap = argparse.ArgumentParser(prog="cognospay-engine", epilog="HTTP service: cognospay-engine service {init-db,create-merchant,create-key,serve,worker} (see docs/SERVICE.md)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p1 = sub.add_parser("init-db", help="create the engine tables (development; use Alembic in production)")
     p1.add_argument("--database-url", required=True)

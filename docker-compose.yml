@@ -1,0 +1,53 @@
+# API + worker + Postgres:   cp .env.example .env   (edit it)   &&   docker compose up --build
+#
+# Put a TLS-terminating reverse proxy (Caddy, nginx, a cloud load balancer) in front of `api`:
+# Safaricom needs a public https callback URL, and your clients should never send API keys over http.
+x-service-env: &service-env
+  DATABASE_URL: postgresql+psycopg2://cognos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/cognospay
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cognos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: cognospay
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cognos -d cognospay"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  init:                       # creates missing tables, then exits (safe to re-run)
+    build: .
+    command: ["cognospay-engine", "service", "init-db"]
+    env_file: .env
+    environment: *service-env
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment: *service-env
+    ports:
+      - "127.0.0.1:8000:8000"   # bound to localhost: expose it through your TLS proxy, not directly
+    depends_on:
+      init: { condition: service_completed_successfully }
+
+  worker:                     # reconciliation + webhook delivery: REQUIRED in production
+    build: .
+    restart: unless-stopped
+    command: ["cognospay-engine", "service", "worker"]
+    env_file: .env
+    environment: *service-env
+    depends_on:
+      init: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:
